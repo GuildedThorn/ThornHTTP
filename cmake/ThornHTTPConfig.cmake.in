@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(ThornLib 0.1)
+
+include("${CMAKE_CURRENT_LIST_DIR}/ThornHTTPTargets.cmake")
+
+check_required_components(ThornHTTP)

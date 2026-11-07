@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.os }} / ${{ matrix.compiler }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            compiler: gcc
+            cc: gcc
+            cxx: g++
+          - os: ubuntu-latest
+            compiler: clang
+            cc: clang
+            cxx: clang++
+          - os: macos-latest
+            compiler: clang
+            cc: clang
+            cxx: clang++
+          - os: windows-latest
+            compiler: msvc
+            cc: cl
+            cxx: cl
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out ThornLib
+        uses: actions/checkout@v4
+        with:
+          repository: GuildedThorn/ThornLib
+          path: .thornlib
+
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DTHORNHTTP_THORNLIB_DIR=${{ github.workspace }}/.thornlib
+          -DTHORNHTTP_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build --build-config Release --output-on-failure
+
+  sanitizers:
+    name: sanitizers (gcc)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out ThornLib
+        uses: actions/checkout@v4
+        with:
+          repository: GuildedThorn/ThornLib
+          path: .thornlib
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DTHORNHTTP_THORNLIB_DIR="$GITHUB_WORKSPACE/.thornlib"
+          -DTHORNHTTP_ENABLE_SANITIZERS=ON
+          -DTHORNHTTP_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure
+
+  install:
+    name: install and consume
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out ThornLib
+        uses: actions/checkout@v4
+        with:
+          repository: GuildedThorn/ThornLib
+          path: .thornlib
+
+      - name: Build and install
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/prefix" \
+            -DTHORNHTTP_THORNLIB_DIR="$PWD/.thornlib" \
+            -DTHORNHTTP_BUILD_TESTS=OFF \
+            -DTHORNHTTP_BUILD_EXAMPLES=OFF
+          cmake --build build --parallel
+          cmake --install build
+
+      - name: Consume with find_package
+        run: |
+          mkdir -p consumer
+          cat > consumer/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.21)
+          project(consumer LANGUAGES C)
+          find_package(ThornHTTP 0.1 REQUIRED)
+          add_executable(consumer main.c)
+          target_link_libraries(consumer PRIVATE ThornHTTP::thornhttp)
+          EOF
+          cat > consumer/main.c <<'EOF'
+          #include <stdio.h>
+          #include "thornhttp/thornhttp.h"
+          int main(void)
+          {
+              printf("thornhttp %s on thorn %s\n",
+                     thornhttp_version_string(), thornhttp_thornlib_version());
+              return 0;
+          }
+          EOF
+          cmake -S consumer -B consumer/build -DCMAKE_PREFIX_PATH="$PWD/prefix"
+          cmake --build consumer/build --parallel
+          ./consumer/build/consumer
+
+      - name: Consume with pkg-config
+        run: |
+          export PKG_CONFIG_PATH="$PWD/prefix/lib/pkgconfig"
+          pkg-config --modversion thornhttp
+          pkg-config --cflags --libs thornhttp
+          cat > consumer_pc.c <<'EOF'
+          #include <stdio.h>
+          #include "thornhttp/thornhttp.h"
+          int main(void)
+          {
+              puts(thornhttp_version_string());
+              return 0;
+          }
+          EOF
+          cc consumer_pc.c $(pkg-config --cflags --libs thornhttp) -o consumer_pc
+          ./consumer_pc

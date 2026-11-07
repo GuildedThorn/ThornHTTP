@@ -1,0 +1,25 @@
+#ifndef THORNHTTP_VERSION_H
+#define THORNHTTP_VERSION_H
+
+#include "thornhttp/export.h"
+
+#define THORNHTTP_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define THORNHTTP_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define THORNHTTP_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define THORNHTTP_VERSION_STRING "@PROJECT_VERSION@"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Version of ThornHTTP itself, for example "0.1.0". */
+THORNHTTP_API const char *thornhttp_version_string(void);
+
+/* Version of the ThornLib dependency compiled into this build. */
+THORNHTTP_API const char *thornhttp_thornlib_version(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* THORNHTTP_VERSION_H */
