@@ -9,11 +9,10 @@ extern "C" {
 #endif
 
 /*
- * Parsed absolute http:// URL.
+ * Parsed absolute http:// or https:// URL.
  *
- * All string fields are owned by the structure. Only "http" is accepted;
- * "https" and other schemes return THORNHTTP_ERR_UNSUPPORTED because this
- * library does not implement TLS.
+ * All string fields are owned by the structure. "http" and "https" are
+ * supported. Other schemes return THORNHTTP_ERR_UNSUPPORTED.
  */
 typedef struct thornhttp_url {
     char *scheme;
@@ -37,7 +36,7 @@ thornhttp_url_parse(const char *text, thornhttp_url *url);
 
 /*
  * Returns "host" or "host:port" (and "[ipv6]" / "[ipv6]:port"), omitting the
- * default port 80. The result must be freed with free().
+ * default port (80 for http, 443 for https). The result must be freed with free().
  */
 THORNHTTP_API char *thornhttp_url_host_header(const thornhttp_url *url);
 

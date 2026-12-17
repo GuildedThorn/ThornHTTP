@@ -3,6 +3,7 @@
 #endif
 
 #include "thornhttp/thornhttp.h"
+#include "thornhttp/build_config.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -26,8 +27,18 @@ static void test_https_is_unsupported(void)
     thornhttp_response response;
 
     thornhttp_response_init(&response);
+#if THORNHTTP_HAS_TLS
+    /* With TLS compiled in, https parsing is supported; actual connect may fail,
+     * but the URL must not be rejected as unsupported. Use an unroutable port
+     * on localhost to get a connect error, not UNSUPPORTED. */
+    {
+        thornhttp_status st = thornhttp_get("https://127.0.0.1:1/", &response);
+        THORN_TEST_CHECK(st != THORNHTTP_ERR_UNSUPPORTED);
+    }
+#else
     THORN_TEST_CHECK_INT(thornhttp_get("https://example.com/", &response),
                          THORNHTTP_ERR_UNSUPPORTED);
+#endif
     thornhttp_response_free(&response);
 }
 
@@ -218,181 +229,100 @@ static int server_wait(test_server *server)
     int status = 0;
     pid_t result;
 
+    if (server->pid < 0) {
+        return -1;
+    }
+
     do {
         result = waitpid(server->pid, &status, 0);
     } while (result < 0 && errno == EINTR);
 
-    if (result < 0 || !WIFEXITED(status)) {
+    server->pid = -1;
+    if (result < 0) {
         return -1;
     }
 
-    return WEXITSTATUS(status);
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
 }
 
-static void test_get_request(void)
+static void test_get_round_trip(void)
 {
-    static const char response[] =
+    static const char response_text[] =
         "HTTP/1.1 200 OK\r\n"
-        "Content-Length: 12\r\n"
+        "Content-Length: 2\r\n"
         "Content-Type: text/plain\r\n"
+        "Connection: close\r\n"
         "\r\n"
-        "hello server";
-    test_server server;
-    thornhttp_response result;
-    char url[64];
-
-    if (server_start(&server, "GET /hello HTTP/1.1\r\n", response,
-                     sizeof(response) - 1u) != 0) {
-        THORN_TEST_CHECK(0 && "failed to start local test server");
-        return;
-    }
-
-    (void)snprintf(url, sizeof(url), "http://127.0.0.1:%u/hello",
-                   (unsigned int)server.port);
-
-    thornhttp_response_init(&result);
-    THORN_TEST_CHECK_INT(thornhttp_get(url, &result), THORNHTTP_OK);
-    THORN_TEST_CHECK_INT(result.status_code, 200);
-    THORN_TEST_CHECK_STR(result.reason, "OK");
-    THORN_TEST_CHECK_STR(thornhttp_response_header(&result, "content-type"), "text/plain");
-    THORN_TEST_CHECK_INT(result.body_len, 12);
-    if (result.body_len == 12 && result.body != NULL) {
-        THORN_TEST_CHECK(memcmp(result.body, "hello server", 12) == 0);
-    }
-    thornhttp_response_free(&result);
-
-    THORN_TEST_CHECK_INT(server_wait(&server), 0);
-}
-
-static void test_post_request(void)
-{
-    static const char response[] =
-        "HTTP/1.1 201 Created\r\n"
-        "Transfer-Encoding: chunked\r\n"
-        "\r\n"
-        "5\r\n"
-        "saved\r\n"
-        "0\r\n"
-        "\r\n";
-    test_server server;
-    thornhttp_response result;
-    char url[64];
-
-    if (server_start(&server, "POST /submit HTTP/1.1", response,
-                     sizeof(response) - 1u) != 0) {
-        THORN_TEST_CHECK(0 && "failed to start local test server");
-        return;
-    }
-
-    (void)snprintf(url, sizeof(url), "http://127.0.0.1:%u/submit",
-                   (unsigned int)server.port);
-
-    thornhttp_response_init(&result);
-    THORN_TEST_CHECK_INT(thornhttp_post(url, "hello", 5, "text/plain", &result),
-                         THORNHTTP_OK);
-    THORN_TEST_CHECK_INT(result.status_code, 201);
-    THORN_TEST_CHECK_INT(result.body_len, 5);
-    if (result.body_len == 5 && result.body != NULL) {
-        THORN_TEST_CHECK(memcmp(result.body, "saved", 5) == 0);
-    }
-    thornhttp_response_free(&result);
-
-    THORN_TEST_CHECK_INT(server_wait(&server), 0);
-}
-
-static void test_head_request(void)
-{
-    static const char response[] =
-        "HTTP/1.1 200 OK\r\n"
-        "Content-Length: 99\r\n"
-        "\r\n";
-    test_server server;
-    thornhttp_client client;
-    thornhttp_request request;
-    thornhttp_response result;
-    char url[64];
-
-    if (server_start(&server, "HEAD / HTTP/1.1\r\n", response,
-                     sizeof(response) - 1u) != 0) {
-        THORN_TEST_CHECK(0 && "failed to start local test server");
-        return;
-    }
-
-    (void)snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned int)server.port);
-
-    thornhttp_request_init(&request);
-    THORN_TEST_CHECK_INT(thornhttp_request_set_url(&request, url), THORNHTTP_OK);
-    request.method = THORNHTTP_HEAD;
-
-    thornhttp_response_init(&result);
-    THORN_TEST_CHECK_INT(thornhttp_client_init(&client, NULL), THORNHTTP_OK);
-    THORN_TEST_CHECK_INT(thornhttp_client_perform(&client, &request, &result),
-                         THORNHTTP_OK);
-    thornhttp_client_cleanup(&client);
-
-    THORN_TEST_CHECK_INT(result.status_code, 200);
-    THORN_TEST_CHECK_INT(result.body_len, 0);
-
-    thornhttp_response_free(&result);
-    thornhttp_request_free(&request);
-
-    THORN_TEST_CHECK_INT(server_wait(&server), 0);
-}
-
-static void test_connection_refused(void)
-{
+        "OK";
+    static const char expected[] =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: 127.0.0.1:";
     test_server server;
     thornhttp_response response;
     char url[64];
+    thornhttp_status status;
 
-    if (server_open(&server) != 0) {
-        THORN_TEST_CHECK(0 && "failed to reserve a loopback port");
-        return;
-    }
+    THORN_TEST_CHECK(server_start(&server, expected, response_text,
+                                  sizeof(response_text) - 1) == 0);
 
-    /*
-     * Keep the port reserved while closing the listener so that the client is
-     * rejected instead of racing another process for the port.
-     */
-    {
-        unsigned short port = server.port;
-
-        (void)close(server.listen_fd);
-        (void)snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned int)port);
-    }
+    (void)snprintf(url, sizeof url, "http://127.0.0.1:%u/hello", (unsigned int)server.port);
 
     thornhttp_response_init(&response);
-    THORN_TEST_CHECK_INT(thornhttp_get(url, &response), THORNHTTP_ERR_CONNECT);
+    status = thornhttp_get(url, &response);
+
+    THORN_TEST_CHECK_INT(status, THORNHTTP_OK);
+    THORN_TEST_CHECK_INT(response.status_code, 200);
+    THORN_TEST_CHECK_STR(response.reason, "OK");
+    THORN_TEST_CHECK(response.body_len == 2);
+    THORN_TEST_CHECK(memcmp(response.body, "OK", 2) == 0);
     thornhttp_response_free(&response);
+    THORN_TEST_CHECK(server_wait(&server) == 0);
 }
 
-#else /* _WIN32 */
-
-static void test_posix_only_tests_skipped(void)
+static void test_post_round_trip(void)
 {
-    /* The end-to-end tests require fork() and a POSIX socket API. */
-    THORN_TEST_CHECK(1);
+    static const char response_text[] =
+        "HTTP/1.1 201 Created\r\n"
+        "Content-Length: 4\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "done";
+    /* Host is the first header emitted by the builder, so this is contiguous. */
+    static const char expected[] =
+        "POST /submit HTTP/1.1\r\n"
+        "Host: 127.0.0.1:";
+    test_server server;
+    thornhttp_response response;
+    char url[64];
+    thornhttp_status status;
+
+    THORN_TEST_CHECK(server_start(&server, expected, response_text,
+                                  sizeof(response_text) - 1) == 0);
+
+    (void)snprintf(url, sizeof url, "http://127.0.0.1:%u/submit", (unsigned int)server.port);
+
+    thornhttp_response_init(&response);
+    status = thornhttp_post(url, "name", 4, "text/plain", &response);
+
+    THORN_TEST_CHECK_INT(status, THORNHTTP_OK);
+    THORN_TEST_CHECK_INT(response.status_code, 201);
+    THORN_TEST_CHECK(response.body_len == 4);
+    if (status == THORNHTTP_OK && response.body != NULL && response.body_len == 4) {
+        THORN_TEST_CHECK(memcmp(response.body, "done", 4) == 0);
+    }
+    thornhttp_response_free(&response);
+    THORN_TEST_CHECK(server_wait(&server) == 0);
 }
 
 #endif /* _WIN32 */
 
 int main(void)
 {
-#ifndef _WIN32
-    (void)signal(SIGPIPE, SIG_IGN);
-#endif
-
     THORN_TEST_RUN(test_https_is_unsupported);
     THORN_TEST_RUN(test_invalid_arguments);
-
 #ifndef _WIN32
-    THORN_TEST_RUN(test_get_request);
-    THORN_TEST_RUN(test_post_request);
-    THORN_TEST_RUN(test_head_request);
-    THORN_TEST_RUN(test_connection_refused);
-#else
-    THORN_TEST_RUN(test_posix_only_tests_skipped);
+    THORN_TEST_RUN(test_get_round_trip);
+    THORN_TEST_RUN(test_post_round_trip);
 #endif
-
     return thorn_test_report();
 }

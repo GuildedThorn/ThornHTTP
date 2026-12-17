@@ -22,6 +22,7 @@ option(THORNHTTP_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(THORNHTTP_ENABLE_SANITIZERS "Build with AddressSanitizer and UBSan" OFF)
 option(THORNHTTP_INSTALL "Generate install and CMake package rules" ${PROJECT_IS_TOP_LEVEL})
 option(THORNHTTP_INSTALL_PKGCONFIG "Install a pkg-config file" ON)
+option(THORNHTTP_ENABLE_TLS "Enable HTTPS support via OpenSSL" ON)
 
 # ---------------------------------------------------------------------------
 # ThornLib dependency
@@ -54,6 +55,18 @@ if(NOT TARGET Thorn::thorn)
     FetchContent_MakeAvailable(ThornLib)
 endif()
 
+# --- TLS (OpenSSL) ---------------------------------------------------------
+set(THORNHTTP_HAS_TLS 0)
+if(THORNHTTP_ENABLE_TLS)
+    find_package(OpenSSL QUIET)
+    if(OpenSSL_FOUND)
+        set(THORNHTTP_HAS_TLS 1)
+        message(STATUS "ThornHTTP: TLS enabled (OpenSSL ${OPENSSL_VERSION})")
+    else()
+        message(STATUS "ThornHTTP: OpenSSL not found; building without HTTPS support")
+    endif()
+endif()
+
 # ---------------------------------------------------------------------------
 # Generated headers
 # ---------------------------------------------------------------------------
@@ -62,6 +75,11 @@ set(THORNHTTP_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/include")
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/include/thornhttp/version.h.in"
     "${THORNHTTP_GENERATED_INCLUDE_DIR}/thornhttp/version.h"
+    @ONLY
+)
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/thornhttp/build_config.h.in"
+    "${THORNHTTP_GENERATED_INCLUDE_DIR}/thornhttp/build_config.h"
     @ONLY
 )
 
@@ -107,6 +125,10 @@ target_include_directories(thornhttp
 
 target_link_libraries(thornhttp PUBLIC Thorn::thorn)
 
+if(THORNHTTP_HAS_TLS)
+    target_link_libraries(thornhttp PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+endif()
+
 if(WIN32)
     target_link_libraries(thornhttp PUBLIC ws2_32)
 endif()
@@ -123,7 +145,7 @@ if(THORNHTTP_ENABLE_SANITIZERS)
 endif()
 
 # ---------------------------------------------------------------------------
-# Tests and examples
+# Examples and tests
 # ---------------------------------------------------------------------------
 if(THORNHTTP_BUILD_EXAMPLES)
     add_subdirectory(examples)
@@ -148,22 +170,20 @@ if(THORNHTTP_INSTALL)
         INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
     )
 
-    install(DIRECTORY "${THORNHTTP_GENERATED_INCLUDE_DIR}/"
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/thornhttp"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-        FILES_MATCHING PATTERN "*.h"
     )
 
-    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/"
-        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-        FILES_MATCHING PATTERN "*.h"
+    install(FILES
+        "${THORNHTTP_GENERATED_INCLUDE_DIR}/thornhttp/version.h"
+        "${THORNHTTP_GENERATED_INCLUDE_DIR}/thornhttp/build_config.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/thornhttp"
     )
 
-    set(THORNHTTP_CMAKE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}")
-
-    configure_package_config_file(
-        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/${PROJECT_NAME}Config.cmake.in"
-        "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
-        INSTALL_DESTINATION "${THORNHTTP_CMAKE_INSTALL_DIR}"
+    install(EXPORT ${PROJECT_NAME}Targets
+        FILE "${PROJECT_NAME}Targets.cmake"
+        NAMESPACE ${PROJECT_NAME}::
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}"
     )
 
     write_basic_package_version_file(
@@ -172,18 +192,24 @@ if(THORNHTTP_INSTALL)
         COMPATIBILITY SameMajorVersion
     )
 
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/${PROJECT_NAME}Config.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
+        INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}"
+    )
+
     install(FILES
         "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
         "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
-        DESTINATION "${THORNHTTP_CMAKE_INSTALL_DIR}"
-    )
-
-    install(EXPORT ${PROJECT_NAME}Targets
-        NAMESPACE ThornHTTP::
-        DESTINATION "${THORNHTTP_CMAKE_INSTALL_DIR}"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}"
     )
 
     if(THORNHTTP_INSTALL_PKGCONFIG)
+        set(THORNHTTP_PKGCONFIG_VERSION "${PROJECT_VERSION}")
+        set(THORNHTTP_PKGCONFIG_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+        set(THORNHTTP_PKGCONFIG_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+        set(THORNHTTP_PKGCONFIG_REQUIRES "thorn")
+
         configure_file(
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/thornhttp.pc.in"
             "${CMAKE_CURRENT_BINARY_DIR}/thornhttp.pc"

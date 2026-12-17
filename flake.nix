@@ -44,6 +44,7 @@
                 clang-tools
                 pkg-config
                 doxygen
+                openssl
               ]
               ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
                 gdb
@@ -71,12 +72,13 @@
               pkgs.ninja
               pkgs.pkg-config
             ];
-            buildInputs = [ thornlibPkg ];
+            buildInputs = [ thornlibPkg pkgs.openssl ];
             propagatedBuildInputs = [ thornlibPkg ];
             cmakeFlags = [
               "-DTHORNHTTP_BUILD_TESTS=OFF"
               "-DTHORNHTTP_BUILD_EXAMPLES=OFF"
               "-DTHORNHTTP_WARNINGS_AS_ERRORS=ON"
+              "-DTHORNHTTP_ENABLE_TLS=ON"
             ];
             meta = {
               description = "Portable C99 HTTP/1.1 client built on ThornLib";

@@ -8,9 +8,11 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "internal.h"
+#include "thornhttp/build_config.h"
 #include "thornhttp/version.h"
 
 #ifdef _WIN32
@@ -44,6 +46,12 @@ typedef socklen_t thornhttp_socklen;
 #  define THORNHTTP_SEND_FLAGS 0
 #endif
 
+#if THORNHTTP_HAS_TLS
+#  include <openssl/err.h>
+#  include <openssl/ssl.h>
+#  include <openssl/x509v3.h>
+#endif
+
 void thornhttp_client_config_init(thornhttp_client_config *config)
 {
     if (config == NULL) {
@@ -55,6 +63,9 @@ void thornhttp_client_config_init(thornhttp_client_config *config)
     config->max_header_bytes = (size_t)THORNHTTP_DEFAULT_MAX_HEADER_BYTES;
     config->max_body_bytes = (size_t)THORNHTTP_DEFAULT_MAX_BODY_BYTES;
     config->user_agent = "thornhttp/" THORNHTTP_VERSION_STRING;
+    config->verify_peer = 1;
+    config->ca_file = NULL;
+    config->ca_path = NULL;
 }
 
 static void thornhttp_close_fd(thornhttp_socket fd)
@@ -217,8 +228,8 @@ static thornhttp_status thornhttp_connect(thornhttp_socket fd, const struct sock
     return THORNHTTP_OK;
 }
 
-static thornhttp_status thornhttp_send_all(thornhttp_socket fd, const void *data,
-                                           size_t length, unsigned int timeout_ms)
+static thornhttp_status thornhttp_send_all_plain(thornhttp_socket fd, const void *data,
+                                                 size_t length, unsigned int timeout_ms)
 {
     const unsigned char *bytes = (const unsigned char *)data;
     size_t sent = 0;
@@ -272,9 +283,9 @@ static thornhttp_status thornhttp_send_all(thornhttp_socket fd, const void *data
     return THORNHTTP_OK;
 }
 
-static thornhttp_status thornhttp_receive(thornhttp_socket fd, unsigned char *buffer,
-                                          size_t capacity, size_t *received,
-                                          unsigned int timeout_ms)
+static thornhttp_status thornhttp_receive_plain(thornhttp_socket fd, unsigned char *buffer,
+                                                size_t capacity, size_t *received,
+                                                unsigned int timeout_ms)
 {
     if (capacity > (size_t)INT_MAX) {
         capacity = (size_t)INT_MAX;
@@ -318,6 +329,179 @@ static thornhttp_status thornhttp_receive(thornhttp_socket fd, unsigned char *bu
     }
 }
 
+#if THORNHTTP_HAS_TLS
+
+static void thornhttp_tls_cleanup(thornhttp_client *client)
+{
+    if (client == NULL) return;
+    if (client->tls_ssl != NULL) {
+        SSL *ssl = (SSL *)client->tls_ssl;
+        (void)SSL_shutdown(ssl);
+        SSL_free(ssl);
+        client->tls_ssl = NULL;
+    }
+    if (client->tls_ctx != NULL) {
+        SSL_CTX_free((SSL_CTX *)client->tls_ctx);
+        client->tls_ctx = NULL;
+    }
+}
+
+static thornhttp_status thornhttp_tls_handshake(thornhttp_client *client,
+                                                thornhttp_socket fd,
+                                                const char *host)
+{
+    SSL_CTX *ctx = NULL;
+    SSL *ssl = NULL;
+    X509_VERIFY_PARAM *param;
+    int rc;
+
+    ctx = SSL_CTX_new(TLS_client_method());
+    if (ctx == NULL) {
+        return THORNHTTP_ERR_TLS;
+    }
+
+    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    SSL_CTX_set_options(ctx, SSL_OP_NO_COMPRESSION);
+
+    if (client->config.verify_peer) {
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+        if (client->config.ca_file != NULL || client->config.ca_path != NULL) {
+            if (SSL_CTX_load_verify_locations(ctx, client->config.ca_file, client->config.ca_path) != 1) {
+                SSL_CTX_free(ctx);
+                return THORNHTTP_ERR_TLS;
+            }
+        } else {
+            if (SSL_CTX_set_default_verify_paths(ctx) != 1) {
+                /* keep going; system may still have usable paths via env */
+            }
+        }
+    } else {
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+    }
+
+    ssl = SSL_new(ctx);
+    if (ssl == NULL) {
+        SSL_CTX_free(ctx);
+        return THORNHTTP_ERR_TLS;
+    }
+
+    if (SSL_set_fd(ssl, (int)fd) != 1) {
+        SSL_free(ssl);
+        SSL_CTX_free(ctx);
+        return THORNHTTP_ERR_TLS;
+    }
+
+    (void)SSL_set_tlsext_host_name(ssl, (char *)(uintptr_t)host);
+
+    param = SSL_get0_param(ssl);
+    if (param != NULL) {
+        (void)X509_VERIFY_PARAM_set1_host(param, host, 0);
+    }
+
+    for (;;) {
+        rc = SSL_connect(ssl);
+        if (rc == 1) {
+            break;
+        }
+        {
+            int err = SSL_get_error(ssl, rc);
+            if (err == SSL_ERROR_WANT_READ) {
+                int ready = thornhttp_wait(fd, 0, client->config.io_timeout_ms);
+                if (ready == 0) { SSL_free(ssl); SSL_CTX_free(ctx); return THORNHTTP_ERR_TIMEOUT; }
+                if (ready < 0) { SSL_free(ssl); SSL_CTX_free(ctx); return THORNHTTP_ERR_IO; }
+                continue;
+            }
+            if (err == SSL_ERROR_WANT_WRITE) {
+                int ready = thornhttp_wait(fd, 1, client->config.io_timeout_ms);
+                if (ready == 0) { SSL_free(ssl); SSL_CTX_free(ctx); return THORNHTTP_ERR_TIMEOUT; }
+                if (ready < 0) { SSL_free(ssl); SSL_CTX_free(ctx); return THORNHTTP_ERR_IO; }
+                continue;
+            }
+            SSL_free(ssl);
+            SSL_CTX_free(ctx);
+            return THORNHTTP_ERR_TLS;
+        }
+    }
+
+    client->tls_ctx = ctx;
+    client->tls_ssl = ssl;
+    return THORNHTTP_OK;
+}
+
+static thornhttp_status thornhttp_send_all_tls(thornhttp_client *client, const void *data,
+                                               size_t length)
+{
+    SSL *ssl = (SSL *)client->tls_ssl;
+    const unsigned char *bytes = (const unsigned char *)data;
+    size_t sent = 0;
+
+    while (sent < length) {
+        size_t chunk = length - sent;
+        int rc;
+        if (chunk > (size_t)INT_MAX) chunk = (size_t)INT_MAX;
+        rc = SSL_write(ssl, bytes + sent, (int)chunk);
+        if (rc > 0) {
+            sent += (size_t)rc;
+            continue;
+        }
+        {
+            int err = SSL_get_error(ssl, rc);
+            thornhttp_socket fd = (thornhttp_socket)client->socket_handle;
+            if (err == SSL_ERROR_WANT_READ) {
+                int ready = thornhttp_wait(fd, 0, client->config.io_timeout_ms);
+                if (ready == 0) return THORNHTTP_ERR_TIMEOUT;
+                if (ready < 0) return THORNHTTP_ERR_IO;
+                continue;
+            }
+            if (err == SSL_ERROR_WANT_WRITE) {
+                int ready = thornhttp_wait(fd, 1, client->config.io_timeout_ms);
+                if (ready == 0) return THORNHTTP_ERR_TIMEOUT;
+                if (ready < 0) return THORNHTTP_ERR_IO;
+                continue;
+            }
+            return THORNHTTP_ERR_TLS;
+        }
+    }
+    return THORNHTTP_OK;
+}
+
+static thornhttp_status thornhttp_receive_tls(thornhttp_client *client, unsigned char *buffer,
+                                              size_t capacity, size_t *received)
+{
+    SSL *ssl = (SSL *)client->tls_ssl;
+    if (capacity > (size_t)INT_MAX) capacity = (size_t)INT_MAX;
+
+    for (;;) {
+        int rc = SSL_read(ssl, buffer, (int)capacity);
+        if (rc > 0) {
+            *received = (size_t)rc;
+            return THORNHTTP_OK;
+        }
+        {
+            int err = SSL_get_error(ssl, rc);
+            thornhttp_socket fd = (thornhttp_socket)client->socket_handle;
+            if (rc == 0) {
+                *received = 0;
+                return THORNHTTP_OK;
+            }
+            if (err == SSL_ERROR_WANT_READ) {
+                int ready = thornhttp_wait(fd, 0, client->config.io_timeout_ms);
+                if (ready == 0) return THORNHTTP_ERR_TIMEOUT;
+                if (ready < 0) return THORNHTTP_ERR_IO;
+                continue;
+            }
+            if (err == SSL_ERROR_WANT_WRITE) {
+                int ready = thornhttp_wait(fd, 1, client->config.io_timeout_ms);
+                if (ready == 0) return THORNHTTP_ERR_TIMEOUT;
+                if (ready < 0) return THORNHTTP_ERR_IO;
+                continue;
+            }
+            return THORNHTTP_ERR_TLS;
+        }
+    }
+}
+#endif /* THORNHTTP_HAS_TLS */
+
 thornhttp_status thornhttp_client_init(thornhttp_client *client,
                                        const thornhttp_client_config *config)
 {
@@ -355,6 +539,10 @@ void thornhttp_client_cleanup(thornhttp_client *client)
         return;
     }
 
+#if THORNHTTP_HAS_TLS
+    thornhttp_tls_cleanup(client);
+#endif
+
     thornhttp_close_socket(client);
 
 #ifdef _WIN32
@@ -383,6 +571,7 @@ thornhttp_status thornhttp_client_perform(thornhttp_client *client,
     int parser_ready = 0;
     thornhttp_socket fd = THORNHTTP_INVALID_SOCKET;
     unsigned char receive_buffer[8192];
+    int use_tls = 0;
 
     if (client == NULL || request == NULL || response == NULL) {
         return THORNHTTP_ERR_INVALID_ARGUMENT;
@@ -392,7 +581,11 @@ thornhttp_status thornhttp_client_perform(thornhttp_client *client,
         return THORNHTTP_ERR_INVALID_ARGUMENT;
     }
 
-    if (thornhttp__ascii_casecmp(request->url.scheme, "http") != 0) {
+    if (thornhttp__ascii_casecmp(request->url.scheme, "https") == 0) {
+        use_tls = 1;
+    } else if (thornhttp__ascii_casecmp(request->url.scheme, "http") == 0) {
+        use_tls = 0;
+    } else {
         return THORNHTTP_ERR_UNSUPPORTED;
     }
 
@@ -403,6 +596,12 @@ thornhttp_status thornhttp_client_perform(thornhttp_client *client,
     if (request->body_len > 0 && request->body == NULL) {
         return THORNHTTP_ERR_INVALID_ARGUMENT;
     }
+
+#if !THORNHTTP_HAS_TLS
+    if (use_tls) {
+        return THORNHTTP_ERR_UNSUPPORTED;
+    }
+#endif
 
     thornhttp__buffer_init(&head);
 
@@ -467,7 +666,26 @@ thornhttp_status thornhttp_client_perform(thornhttp_client *client,
 
     client->socket_handle = (intptr_t)fd;
 
-    status = thornhttp_send_all(fd, head.data, head.len, client->config.io_timeout_ms);
+#if THORNHTTP_HAS_TLS
+    if (use_tls) {
+        status = thornhttp_tls_handshake(client, fd, request->url.host);
+        if (status != THORNHTTP_OK) {
+            thornhttp__buffer_free(&head);
+            goto done;
+        }
+    }
+#else
+    (void)use_tls;
+#endif
+
+#if THORNHTTP_HAS_TLS
+    if (use_tls) {
+        status = thornhttp_send_all_tls(client, head.data, head.len);
+    } else
+#endif
+    {
+        status = thornhttp_send_all_plain(fd, head.data, head.len, client->config.io_timeout_ms);
+    }
     thornhttp__buffer_free(&head);
 
     if (status != THORNHTTP_OK) {
@@ -484,8 +702,15 @@ thornhttp_status thornhttp_client_perform(thornhttp_client *client,
         size_t consumed = 0;
         thornhttp_parse_result parse_result;
 
-        status = thornhttp_receive(fd, receive_buffer, sizeof(receive_buffer), &received,
-                                   client->config.io_timeout_ms);
+#if THORNHTTP_HAS_TLS
+        if (use_tls) {
+            status = thornhttp_receive_tls(client, receive_buffer, sizeof(receive_buffer), &received);
+        } else
+#endif
+        {
+            status = thornhttp_receive_plain(fd, receive_buffer, sizeof(receive_buffer), &received,
+                                             client->config.io_timeout_ms);
+        }
         if (status != THORNHTTP_OK) {
             break;
         }
@@ -513,6 +738,9 @@ done:
         thornhttp__parser_dispose(&parser);
     }
 
+#if THORNHTTP_HAS_TLS
+    thornhttp_tls_cleanup(client);
+#endif
     thornhttp_close_socket(client);
     return status;
 }

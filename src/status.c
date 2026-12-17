@@ -23,6 +23,8 @@ const char *thornhttp_status_string(thornhttp_status status)
         return "operation timed out";
     case THORNHTTP_ERR_TOO_LARGE:
         return "response exceeded configured limit";
+    case THORNHTTP_ERR_TLS:
+        return "TLS error";
     }
 
     return "unknown error";

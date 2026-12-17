@@ -19,12 +19,17 @@ typedef struct thornhttp_client_config {
     size_t max_header_bytes;         /* 0 uses the library default. */
     size_t max_body_bytes;           /* 0 means unlimited. */
     const char *user_agent;          /* NULL uses "thornhttp/<version>". */
+    int verify_peer;                 /* HTTPS only. Default 1 (verify). */
+    const char *ca_file;             /* HTTPS only. Optional CA bundle path. */
+    const char *ca_path;             /* HTTPS only. Optional CA directory. */
 } thornhttp_client_config;
 
 typedef struct thornhttp_client {
     thornhttp_client_config config;
     intptr_t socket_handle;
     int wsa_started;
+    void *tls_ctx;
+    void *tls_ssl;
 } thornhttp_client;
 
 THORNHTTP_API void thornhttp_client_config_init(thornhttp_client_config *config);

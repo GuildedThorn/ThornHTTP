@@ -17,7 +17,8 @@ typedef enum thornhttp_status {
     THORNHTTP_ERR_CONNECT,
     THORNHTTP_ERR_IO,
     THORNHTTP_ERR_TIMEOUT,
-    THORNHTTP_ERR_TOO_LARGE
+    THORNHTTP_ERR_TOO_LARGE,
+    THORNHTTP_ERR_TLS
 } thornhttp_status;
 
 /* Human-readable description of a status code. Never returns NULL. */

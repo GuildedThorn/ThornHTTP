@@ -124,7 +124,9 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
     char *userinfo = NULL;
     char *path = NULL;
     char *query = NULL;
+    char *scheme = NULL;
     unsigned short port = 80;
+    int is_https = 0;
 
     if (text == NULL || url == NULL) {
         return THORNHTTP_ERR_INVALID_ARGUMENT;
@@ -137,9 +139,22 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
         return THORNHTTP_ERR_PARSE;
     }
 
-    if ((size_t)(scheme_end - text) != 4 ||
-        thornhttp__ascii_ncasecmp(text, "http", 4) != 0) {
+    if ((size_t)(scheme_end - text) == 5 &&
+        thornhttp__ascii_ncasecmp(text, "https", 5) == 0) {
+        is_https = 1;
+        port = 443;
+        scheme = thornhttp__strdup("https");
+    } else if ((size_t)(scheme_end - text) == 4 &&
+               thornhttp__ascii_ncasecmp(text, "http", 4) == 0) {
+        is_https = 0;
+        port = 80;
+        scheme = thornhttp__strdup("http");
+    } else {
         return THORNHTTP_ERR_UNSUPPORTED;
+    }
+
+    if (scheme == NULL) {
+        return THORNHTTP_ERR_OUT_OF_MEMORY;
     }
 
     authority_start = scheme_end + 3;
@@ -150,6 +165,7 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
     }
 
     if (authority_end == authority_start) {
+        free(scheme);
         return THORNHTTP_ERR_PARSE;
     }
 
@@ -161,6 +177,7 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
 
     host_start = at == NULL ? authority_start : at + 1;
     if (host_start >= authority_end) {
+        free(scheme);
         return THORNHTTP_ERR_PARSE;
     }
 
@@ -168,17 +185,20 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
         const char *close = memchr(host_start, ']', (size_t)(authority_end - host_start));
 
         if (close == NULL) {
+            free(scheme);
             return THORNHTTP_ERR_PARSE;
         }
 
         host = thornhttp__strndup(host_start + 1, (size_t)(close - host_start - 1));
         if (host == NULL) {
+            free(scheme);
             return THORNHTTP_ERR_OUT_OF_MEMORY;
         }
 
         if (close + 1 < authority_end) {
             if (close[1] != ':') {
                 free(host);
+                free(scheme);
                 return THORNHTTP_ERR_PARSE;
             }
             port_start = close + 2;
@@ -194,11 +214,13 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
 
         host_end = colon == NULL ? authority_end : colon;
         if (host_end == host_start) {
+            free(scheme);
             return THORNHTTP_ERR_PARSE;
         }
 
         host = thornhttp__strndup(host_start, (size_t)(host_end - host_start));
         if (host == NULL) {
+            free(scheme);
             return THORNHTTP_ERR_OUT_OF_MEMORY;
         }
 
@@ -209,16 +231,19 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
 
     if (!thornhttp__valid_host(host)) {
         free(host);
+        free(scheme);
         return THORNHTTP_ERR_PARSE;
     }
 
     if (port_start != NULL) {
         if (port_start >= authority_end) {
             free(host);
+            free(scheme);
             return THORNHTTP_ERR_PARSE;
         }
         if (!thornhttp__parse_port(port_start, (size_t)(authority_end - port_start), &port)) {
             free(host);
+            free(scheme);
             return THORNHTTP_ERR_PARSE;
         }
     }
@@ -227,6 +252,7 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
         userinfo = thornhttp__strndup(authority_start, (size_t)(at - authority_start));
         if (userinfo == NULL) {
             free(host);
+            free(scheme);
             return THORNHTTP_ERR_OUT_OF_MEMORY;
         }
     }
@@ -254,6 +280,7 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
     if (path == NULL) {
         free(host);
         free(userinfo);
+        free(scheme);
         return THORNHTTP_ERR_OUT_OF_MEMORY;
     }
 
@@ -263,6 +290,7 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
             free(host);
             free(userinfo);
             free(path);
+            free(scheme);
             return THORNHTTP_ERR_OUT_OF_MEMORY;
         }
     }
@@ -277,23 +305,17 @@ thornhttp_status thornhttp_url_parse(const char *text, thornhttp_url *url)
         free(userinfo);
         free(path);
         free(query);
+        free(scheme);
         return THORNHTTP_ERR_PARSE;
     }
 
-    url->scheme = thornhttp__strdup("http");
-    if (url->scheme == NULL) {
-        free(host);
-        free(userinfo);
-        free(path);
-        free(query);
-        return THORNHTTP_ERR_OUT_OF_MEMORY;
-    }
-
+    url->scheme = scheme;
     url->userinfo = userinfo;
     url->host = host;
     url->port = port;
     url->path = path;
     url->query = query;
+    (void)is_https;
     return THORNHTTP_OK;
 }
 
@@ -309,7 +331,12 @@ char *thornhttp_url_host_header(const thornhttp_url *url)
     }
 
     bracketed = strchr(url->host, ':') != NULL;
-    include_port = url->port != 80;
+    include_port = 1;
+    if (url->scheme != NULL && thornhttp__ascii_casecmp(url->scheme, "https") == 0) {
+        include_port = (url->port != 443);
+    } else {
+        include_port = (url->port != 80);
+    }
 
     length = strlen(url->host) + (bracketed ? 2u : 0u) + (include_port ? 6u : 0u) + 1u;
     header = malloc(length);

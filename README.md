@@ -1,12 +1,13 @@
 # ThornHTTP
 
-ThornHTTP is a small, dependency-free HTTP/1.1 client library written in C99
+ThornHTTP is a small, dependency-light HTTP/1.1 client library written in C99
 and built on [ThornLib](../ThornLib). It provides a blocking request/response
 API plus a standalone incremental response parser.
 
 ## Features
 
 - HTTP/1.1 client over plain TCP (`http://`).
+- Optional HTTPS (`https://`) via OpenSSL when available (TLS 1.2+, SNI, peer verification).
 - `GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `PATCH`, and `OPTIONS`.
 - Request headers with CR/LF injection validation.
 - Response parsing for:
@@ -22,12 +23,13 @@ API plus a standalone incremental response parser.
 
 ## Limitations
 
-- No TLS. `https://` URLs return `THORNHTTP_ERR_UNSUPPORTED`.
 - No redirects, retries, proxies, cookies, or authentication helpers.
 - One request per connection; connections are not pooled or reused.
 - Request and response bodies are held in memory.
 - The API blocks the calling thread. Run requests on a worker thread if the
   caller must stay responsive.
+- HTTPS requires OpenSSL at build time (`THORNHTTP_ENABLE_TLS=ON`, default). If
+  built without TLS, `https://` URLs return `THORNHTTP_ERR_UNSUPPORTED`.
 - Windows support is implemented but the end-to-end socket tests are POSIX
   only and are skipped there.
 
@@ -36,6 +38,7 @@ API plus a standalone incremental response parser.
 - CMake 3.21 or newer.
 - A C99 compiler.
 - ThornLib 0.1 or newer.
+- OpenSSL (optional, for HTTPS).
 
 ThornLib is resolved without any path configuration:
 
@@ -75,6 +78,7 @@ Options:
 | `THORNHTTP_BUILD_EXAMPLES` | `ON` when top-level | Build `examples/fetch` |
 | `THORNHTTP_WARNINGS_AS_ERRORS` | `OFF` | Turn compiler warnings into errors |
 | `THORNHTTP_ENABLE_SANITIZERS` | `OFF` | Build with ASan and UBSan |
+| `THORNHTTP_ENABLE_TLS` | `ON` | Enable HTTPS via OpenSSL (falls back to off if not found) |
 | `THORNHTTP_INSTALL` | `ON` when top-level | Generate install and package rules |
 | `THORNHTTP_INSTALL_PKGCONFIG` | `ON` | Install `thornhttp.pc` |
 
@@ -107,7 +111,7 @@ int main(void)
     thornhttp_response response;
     thornhttp_status status;
 
-    status = thornhttp_get("http://example.com/", &response);
+    status = thornhttp_get("https://example.com/", &response);
     if (status != THORNHTTP_OK) {
         fprintf(stderr, "request failed: %s\n", thornhttp_status_string(status));
         return 1;
@@ -138,9 +142,10 @@ thornhttp_client_config_init(&config);
 config.connect_timeout_ms = 5000;
 config.io_timeout_ms = 10000;
 config.max_body_bytes = 1024 * 1024;
+/* HTTPS (when TLS enabled): config.verify_peer = 1; config.ca_file = NULL; */
 
 thornhttp_request_init(&request);
-status = thornhttp_request_set_url(&request, "http://example.com/api/items");
+status = thornhttp_request_set_url(&request, "https://example.com/api/items");
 if (status == THORNHTTP_OK) {
     request.method = THORNHTTP_POST;
     status = thornhttp_request_set_body(&request, payload, payload_len);
@@ -191,6 +196,7 @@ thornhttp_response_free(&response);
 | Maximum header bytes | 64 KiB |
 | Maximum body bytes | 32 MiB |
 | User-Agent | `thornhttp/<version>` |
+| TLS verify peer | on (HTTPS) |
 
 Set a timeout to `0` to wait indefinitely. Set `max_body_bytes` to `0` for no
 body limit. A `max_header_bytes` of `0` uses the library default.

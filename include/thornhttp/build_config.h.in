@@ -1,0 +1,6 @@
+#ifndef THORNHTTP_BUILD_CONFIG_H
+#define THORNHTTP_BUILD_CONFIG_H
+
+#cmakedefine01 THORNHTTP_HAS_TLS
+
+#endif

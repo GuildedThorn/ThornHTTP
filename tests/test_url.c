@@ -19,6 +19,24 @@ static void test_basic_url(void)
     thornhttp_url_free(&url);
 }
 
+static void test_https_url(void)
+{
+    thornhttp_url url;
+    char *header;
+
+    thornhttp_url_init(&url);
+    THORN_TEST_CHECK_INT(thornhttp_url_parse("https://example.com/path?q=1", &url), THORNHTTP_OK);
+    THORN_TEST_CHECK_STR(url.scheme, "https");
+    THORN_TEST_CHECK_STR(url.host, "example.com");
+    THORN_TEST_CHECK_INT(url.port, 443);
+    THORN_TEST_CHECK_STR(url.path, "/path");
+    THORN_TEST_CHECK_STR(url.query, "q=1");
+    header = thornhttp_url_host_header(&url);
+    THORN_TEST_CHECK_STR(header, "example.com");
+    free(header);
+    thornhttp_url_free(&url);
+}
+
 static void test_path_and_query(void)
 {
     thornhttp_url url;
@@ -75,7 +93,7 @@ static void test_invalid_urls(void)
 
     thornhttp_url_init(&url);
 
-    THORN_TEST_CHECK_INT(thornhttp_url_parse("https://example.com/", &url),
+    THORN_TEST_CHECK_INT(thornhttp_url_parse("ftp://example.com/", &url),
                          THORNHTTP_ERR_UNSUPPORTED);
     THORN_TEST_CHECK(url.host == NULL);
 
@@ -122,12 +140,19 @@ static void test_host_header(void)
     THORN_TEST_CHECK_STR(header, "[::1]:8080");
     free(header);
 
+    THORN_TEST_CHECK_INT(thornhttp_url_parse("https://example.com:8443/", &url),
+                         THORNHTTP_OK);
+    header = thornhttp_url_host_header(&url);
+    THORN_TEST_CHECK_STR(header, "example.com:8443");
+    free(header);
+
     thornhttp_url_free(&url);
 }
 
 int main(void)
 {
     THORN_TEST_RUN(test_basic_url);
+    THORN_TEST_RUN(test_https_url);
     THORN_TEST_RUN(test_path_and_query);
     THORN_TEST_RUN(test_explicit_port);
     THORN_TEST_RUN(test_ipv6);
